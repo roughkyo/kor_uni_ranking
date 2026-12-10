@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from "framer-motion"
 import { ArrowDown, Moon, Sun } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { CompareMode, DisclosureStatus } from "@/types/ranking"
-import { formatKst } from "@/types/ranking"
+import { formatKst, isStatusStale } from "@/types/ranking"
 
 export type ThemeMode = "dark" | "light"
 
@@ -388,6 +388,10 @@ export function SplineMoodHero({
     }
   }, [reduced])
 
+  const stale = isStatusStale(status?.checked)
+  const delayed = Boolean(status?.error || stale)
+  const statusLabel = status?.error ? "갱신 지연" : stale ? "자료 오래됨" : "실시간 공시"
+
   return (
     <section
       ref={sectionRef}
@@ -427,14 +431,22 @@ export function SplineMoodHero({
         </nav>
 
         <div className="flex items-center gap-3">
-          <div className="hidden items-center gap-2 font-mono text-[11px] text-zinc-600 dark:text-white/55 sm:flex">
+          <div
+            title={delayed ? status?.errorDetail ?? "최근 자동 갱신이 지연되어 직전 정상 자료를 표시 중입니다." : undefined}
+            className={cn(
+              "items-center gap-2 font-mono text-[11px]",
+              delayed
+                ? "flex rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300"
+                : "hidden text-zinc-600 dark:text-white/55 sm:flex"
+            )}
+          >
             <span
               className={cn(
                 "inline-block h-1.5 w-1.5 rounded-full",
-                status?.error ? "bg-amber-500" : "bg-emerald-500 dark:bg-emerald-400"
+                delayed ? "bg-amber-500" : "bg-emerald-500 dark:bg-emerald-400"
               )}
             />
-            <span>{status?.error ? "갱신 지연" : "실시간 공시"}</span>
+            <span>{statusLabel}</span>
           </div>
 
           <button
@@ -552,6 +564,14 @@ export function SplineMoodHero({
             <span>진학 참고용 · 자체 산정</span>
             <span>·</span>
             <span>확인 {formatKst(status?.checked)}</span>
+            {delayed && (
+              <>
+                <span>·</span>
+                <span className="text-amber-700 dark:text-amber-300">
+                  최근 갱신 지연 (직전 정상 자료 표시 중)
+                </span>
+              </>
+            )}
             <span>·</span>
             <span>커서를 움직여 유리 굴절·스펙트럼 탐색</span>
           </motion.div>

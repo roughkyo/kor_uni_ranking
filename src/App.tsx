@@ -63,15 +63,41 @@ export default function App() {
     if (checkingRef.current) return
     checkingRef.current = true
     try {
-      const endpoint = versionRef.current ? "/api/status" : "/api/data"
-      const res = await fetch(endpoint, { cache: "no-store" })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const meta = await res.json()
+      if (!versionRef.current) {
+        const [dataRes, statusRes] = await Promise.all([
+          fetch("/api/data", { cache: "no-store" }),
+          fetch("/api/status", { cache: "no-store" }).catch(() => null),
+        ])
+        if (!dataRes.ok) throw new Error(`HTTP ${dataRes.status}`)
+        const incoming: DisclosurePayload = await dataRes.json()
+        const statusMeta: DisclosureStatus =
+          statusRes && statusRes.ok ? await statusRes.json() : incoming
 
-      if (!versionRef.current || meta.version !== versionRef.current) {
-        const incoming: DisclosurePayload = meta.editions
-          ? meta
-          : await (await fetch("/api/data", { cache: "no-store" })).json()
+        versionRef.current = incoming.version
+        setRawBook(incoming)
+        setYear((prev) => {
+          if (prev && incoming.editions.some((e) => e.year === prev)) return prev
+          return incoming.editions.at(-1)?.year ?? null
+        })
+        setStatus({
+          version: statusMeta.version ?? incoming.version,
+          checked: statusMeta.checked ?? incoming.checked,
+          published: statusMeta.published ?? incoming.published,
+          error: statusMeta.error ?? incoming.error,
+          errorDetail: statusMeta.errorDetail,
+        })
+        setLoadError(null)
+        return
+      }
+
+      const res = await fetch("/api/status", { cache: "no-store" })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const meta: DisclosureStatus = await res.json()
+
+      if (meta.version && meta.version !== versionRef.current) {
+        const dataRes = await fetch("/api/data", { cache: "no-store" })
+        if (!dataRes.ok) throw new Error(`HTTP ${dataRes.status}`)
+        const incoming: DisclosurePayload = await dataRes.json()
         versionRef.current = incoming.version
         setRawBook(incoming)
         setYear((prev) => {
@@ -84,6 +110,7 @@ export default function App() {
         checked: meta.checked,
         published: meta.published,
         error: meta.error,
+        errorDetail: meta.errorDetail,
       })
       setLoadError(null)
     } catch {

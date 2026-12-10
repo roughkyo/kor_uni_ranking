@@ -54,6 +54,7 @@ export interface DisclosureStatus {
   checked?: string
   published?: string
   error?: boolean
+  errorDetail?: string
 }
 
 export const BASE_METRIC_LABELS = [
@@ -171,4 +172,11 @@ export function formatKst(iso?: string): string {
     minute: "2-digit",
     hour12: false,
   })
+}
+
+export function isStatusStale(checked?: string, thresholdHours = 6): boolean {
+  if (!checked) return false
+  const ts = Date.parse(checked)
+  if (Number.isNaN(ts)) return false
+  return Date.now() - ts > thresholdHours * 60 * 60 * 1000
 }

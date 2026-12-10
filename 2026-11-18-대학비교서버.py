@@ -1,15 +1,19 @@
 """국내 대학 공시 레이스. Python 3.10 이상, 표준 라이브러리만 사용."""
 import argparse
 import hashlib
+import http.client
 import json
 import math
+import os
 import re
+import ssl
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -49,12 +53,55 @@ GROUPS = {
 DESIGNATED = {name: year for year, names in GROUPS.items() for name in names.split()}
 CANCELLED = {"충북대학교", "국립한국교통대학교", "한국교통대학교"}
 KST = timezone(timedelta(hours=9))
+OPENALEX_KEY = os.environ.get("OPENALEX_API_KEY", "").strip()
 state = {}
 lock = threading.Lock()
 
 
 def now():
     return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def fetch(request, timeout=60, tries=3, backoff=5, parse=None):
+    """일시적 지연·잘린 응답·게이트웨이 오류를 재시도하고 결과를 돌려준다.
+
+    parse를 주면 본문 해석까지 재시도 대상에 넣는다. 응답이 중간에 끊기면
+    ValueError(JSONDecodeError·UnicodeDecodeError)나 KeyError로 드러나므로 함께 재시도한다.
+    """
+    raw_label = request.full_url if hasattr(request, "full_url") else str(request)
+    label = re.sub(r"(api_key=)[^&\s]+", r"\1***", raw_label)
+    delay = backoff
+    for attempt in range(1, tries + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                body = response.read()
+            return parse(body) if parse else body
+        except HTTPError as err:
+            if err.code != 429 and not 500 <= err.code < 600:
+                raise
+            if attempt == tries:
+                raise
+            print("재시도", attempt, "HTTP", err.code, label[:80], flush=True)
+            try:
+                retry_after = int(err.headers.get("Retry-After") or delay)
+                delay = min(max(1, retry_after), 60)
+            except (AttributeError, TypeError, ValueError):
+                pass
+        except (
+            URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            ssl.SSLError,
+            ValueError,
+            KeyError,
+        ) as err:
+            if attempt == tries:
+                raise
+            err_msg = re.sub(r"(api_key=)[^&\s]+", r"\1***", str(err))
+            print("재시도", attempt, type(err).__name__, err_msg[:80], label[:80], flush=True)
+        time.sleep(delay)
+        delay = min(delay * 2, 60)
 
 
 def ranked(values):
@@ -207,8 +254,13 @@ def pull(year):
                   schZnCdArr1="", numStu="", schl_div_cd="02", lst_kor_schl_nm="")
     request = Request(SOURCE + "selectSchlList.do", data=urlencode(params).encode(),
                       headers={"X-Requested-With": "XMLHttpRequest", "Referer": SOURCE + "doInit.do"})
-    with urlopen(request, timeout=40) as response:
-        return json.load(response)["resultList"]
+    return fetch(request, timeout=90, parse=lambda body: json.loads(body)["resultList"])
+
+
+def _parse_openalex(body):
+    batch = json.loads(body)
+    _ = batch["results"], batch["meta"]["count"]
+    return batch
 
 
 def research_names():
@@ -216,11 +268,13 @@ def research_names():
     page = 1
     institutions = {}
     while True:
-        query = urlencode(dict(filter="country_code:kr,type:education", per_page=100,
-                               select="id,display_name_alternatives,counts_by_year", page=page,
-                               sort="id:asc"))
-        with urlopen("https://api.openalex.org/institutions?" + query, timeout=30) as response:
-            batch = json.load(response)
+        params = dict(filter="country_code:kr,type:education", per_page=100,
+                      select="id,display_name_alternatives,counts_by_year", page=page,
+                      sort="id:asc")
+        if OPENALEX_KEY:
+            params["api_key"] = OPENALEX_KEY
+        query = urlencode(params)
+        batch = fetch("https://api.openalex.org/institutions?" + query, timeout=60, parse=_parse_openalex)
         for record in batch["results"]:
             institutions[record["id"]] = record
         if len(institutions) >= batch["meta"]["count"]:
@@ -273,13 +327,22 @@ def combine(edition, names):
     return dict(year=year,rows=result,excluded=skipped,total=edition["total"])
 
 
-def refresh():
-    with urlopen(SOURCE + "doInit.do", timeout=30) as response:
-        page = response.read().decode()
-    select = page.split('id="vn_svyYr"', 1)[1].split("</select>", 1)[0]
+def _parse_years(body):
+    page = body.decode()
+    if 'id="vn_svyYr"' not in page:
+        raise ValueError("연도 선택 영역 누락")
+    after = page.split('id="vn_svyYr"', 1)[1]
+    if "</select>" not in after:
+        raise ValueError("연도 선택 HTML 불완전")
+    select = after.split("</select>", 1)[0]
     years = sorted({int(y) for y in re.findall(r'<option value="(20\d\d)"', select)})[-3:]
     if not years:
         raise ValueError("조회 가능 연도 없음")
+    return years
+
+
+def refresh():
+    years = fetch(SOURCE + "doInit.do", timeout=60, parse=_parse_years)
     names = research_names()
     editions = []
     for year in years:
